@@ -30,19 +30,21 @@ def _make_loader(
     shuffle: bool,
     batch_size: int,
     sampler: WeightedRandomSampler | None = None,
+    for_eval: bool = False,
 ) -> DataLoader:
-    workers = int(cfg.get("num_workers", 0) or 0)
+    worker_key = "eval_num_workers" if for_eval else "num_workers"
+    workers = int(cfg.get(worker_key, cfg.get("num_workers", 0)) or 0)
     kwargs: dict[str, Any] = {
         "batch_size": int(batch_size),
         "shuffle": shuffle if sampler is None else False,
         "sampler": sampler,
         "num_workers": workers,
         "collate_fn": collate_rf,
-        "pin_memory": bool(cfg.get("pin_memory", False)),
+        "pin_memory": bool(cfg.get("pin_memory", False)) and workers > 0,
         "drop_last": False,
     }
     if workers > 0:
-        kwargs["persistent_workers"] = bool(cfg.get("persistent_workers", False))
+        kwargs["persistent_workers"] = bool(cfg.get("persistent_workers", False)) and not for_eval
         prefetch = cfg.get("prefetch_factor")
         if prefetch is not None:
             kwargs["prefetch_factor"] = int(prefetch)
@@ -120,19 +122,24 @@ def _base_model(model: nn.Module) -> nn.Module:
 
 
 class ModelEMA:
-    def __init__(self, model: nn.Module, decay: float):
+    def __init__(self, model: nn.Module, decay: float, warmup_steps: int = 2000):
         self.decay = float(decay)
+        self.warmup_steps = max(1, int(warmup_steps))
+        self.updates = 0
         self.shadow = {key: value.detach().clone() for key, value in _state_dict(model).items()}
 
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
+        self.updates += 1
+        decay = min(self.decay, (1.0 + self.updates) / (10.0 + self.updates))
+        decay *= 1.0 - math.exp(-self.updates / self.warmup_steps)
         current = _state_dict(model)
         for key, value in current.items():
             value = value.detach()
             if key not in self.shadow:
                 self.shadow[key] = value.clone()
             elif torch.is_floating_point(value):
-                self.shadow[key].mul_(self.decay).add_(value, alpha=1.0 - self.decay)
+                self.shadow[key].mul_(decay).add_(value, alpha=1.0 - decay)
             else:
                 self.shadow[key].copy_(value)
 
@@ -182,7 +189,10 @@ def _probe_batch_size(
         candidates.append(max_batch)
 
     for batch_size in candidates:
-        loader = _make_loader(dataset, train_cfg, shuffle=True, batch_size=batch_size)
+        probe_cfg = dict(train_cfg)
+        probe_cfg["num_workers"] = 0
+        probe_cfg["pin_memory"] = False
+        loader = _make_loader(dataset, probe_cfg, shuffle=True, batch_size=batch_size)
         batch = next(iter(loader))
         x, y, _ = _move_batch(batch, device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-6)
@@ -534,8 +544,8 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
     )
     sampler = _balanced_sampler(train_ds, train_cfg)
     train_loader = _make_loader(train_ds, train_cfg, shuffle=sampler is None, batch_size=batch_size, sampler=sampler)
-    val_loader = _make_loader(val_ds, train_cfg, shuffle=False, batch_size=batch_size)
-    test_loader = _make_loader(test_ds, train_cfg, shuffle=False, batch_size=batch_size)
+    val_loader = _make_loader(val_ds, train_cfg, shuffle=False, batch_size=batch_size, for_eval=True)
+    test_loader = _make_loader(test_ds, train_cfg, shuffle=False, batch_size=batch_size, for_eval=True)
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -543,7 +553,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
         weight_decay=float(train_cfg.get("weight_decay", 0.01)),
     )
     ema_decay = float(train_cfg.get("ema_decay", 0.0) or 0.0)
-    ema = ModelEMA(model, ema_decay) if ema_decay > 0 else None
+    ema = ModelEMA(model, ema_decay, int(train_cfg.get("ema_warmup_steps", 2000) or 2000)) if ema_decay > 0 else None
     ema_eval = ema is not None and bool(train_cfg.get("ema_eval", True))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer,
@@ -561,16 +571,24 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
     start_time = time.time()
     for epoch in range(1, int(train_cfg.get("epochs", 1)) + 1):
         train_metrics = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler, train_cfg, top_k, ema)
+        raw_val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
+        val_metrics = raw_val_metrics
+        checkpoint_state = _state_dict(model)
+        eval_model_name = "raw"
         if ema_eval and ema is not None:
             with ema.average_parameters(model):
-                val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
-        else:
-            val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
+                ema_val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
+            if ema_val_metrics["loss"] <= raw_val_metrics["loss"]:
+                val_metrics = ema_val_metrics
+                checkpoint_state = ema.state_dict()
+                eval_model_name = "ema"
         scheduler.step()
         row = {
             "epoch": epoch,
             "lr": optimizer.param_groups[0]["lr"],
             "batch_size": batch_size,
+            "val_eval_model": eval_model_name,
+            **{f"raw_val_{k}": v for k, v in raw_val_metrics.items()},
             **{f"train_{k}": v for k, v in train_metrics.items()},
             **{f"val_{k}": v for k, v in val_metrics.items()},
         }
@@ -585,7 +603,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
             no_improve = 0
             torch.save(
                 {
-                    "model_state": ema.state_dict() if ema_eval and ema is not None else _state_dict(model),
+                    "model_state": checkpoint_state,
                     "class_names": train_ds.class_names,
                     "input_mode": train_ds.input_mode,
                     "input_shape": tuple(first.shape),
@@ -594,6 +612,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
                     "batch_size": batch_size,
                     "epoch": epoch,
                     "val_loss": best_val,
+                    "eval_model": eval_model_name,
                 },
                 output_dir / "best_model.pt",
             )
@@ -628,6 +647,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
     summary = {
         "best_epoch": best_epoch,
         "best_val_loss": best_val,
+        "best_eval_model": checkpoint.get("eval_model", "raw"),
         "test": test_metrics,
         "classification": {"accuracy": result_metrics["accuracy"], "samples": result_metrics["samples"]},
         "batch_size": batch_size,
