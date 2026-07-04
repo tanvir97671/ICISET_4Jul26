@@ -1,7 +1,7 @@
 experiment:
-  name: t4rf_dg_mae
+  name: dg_miqr_domain_masked_iq
   seed: 42
-  output_dir: /kaggle/working/t4rf_dg_mae_results
+  output_dir: /kaggle/working/dg_miqr_domain_masked_iq_results
 
 data:
   prepared_index: /kaggle/working/rf_data/prepared/index.csv
@@ -12,7 +12,7 @@ data:
   domain_strategy: source_file
 
 model:
-  name: rf_t4_dg_mae
+  name: rf_domain_mae
   width: 256
   depth: 6
   heads: 8
@@ -26,22 +26,29 @@ train:
   batch_size: auto
   initial_batch_size: 192
   max_batch_size: 1024
+  class_weighting: balanced
+  sampler: weighted
   gradient_accumulation: 1
   lr: 0.0005
   min_lr: 0.000001
   weight_decay: 0.02
   label_smoothing: 0.05
+  mixup_alpha: 0.0
   grad_clip: 1.0
   mixed_precision: fp16
-  compile: true
+  compile: false
+  ema_decay: 0.999
+  ema_eval: true
   multi_gpu: auto
-  early_stopping_patience: 10
+  early_stopping_patience: 12
   num_workers: 2
   pin_memory: true
   persistent_workers: true
   prefetch_factor: 2
   limit_train_batches: null
   limit_eval_batches: null
+  eval_tta:
+    enabled: false
   research:
     mode: domain_masked_iq
     lambda_domain: 0.10

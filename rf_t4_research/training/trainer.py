@@ -4,8 +4,9 @@ import argparse
 import csv
 import math
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import torch
 import torch.nn as nn
@@ -118,6 +119,37 @@ def _base_model(model: nn.Module) -> nn.Module:
     return current
 
 
+class ModelEMA:
+    def __init__(self, model: nn.Module, decay: float):
+        self.decay = float(decay)
+        self.shadow = {key: value.detach().clone() for key, value in _state_dict(model).items()}
+
+    @torch.no_grad()
+    def update(self, model: nn.Module) -> None:
+        current = _state_dict(model)
+        for key, value in current.items():
+            value = value.detach()
+            if key not in self.shadow:
+                self.shadow[key] = value.clone()
+            elif torch.is_floating_point(value):
+                self.shadow[key].mul_(self.decay).add_(value, alpha=1.0 - self.decay)
+            else:
+                self.shadow[key].copy_(value)
+
+    def state_dict(self) -> dict[str, torch.Tensor]:
+        return {key: value.detach().clone() for key, value in self.shadow.items()}
+
+    @contextmanager
+    def average_parameters(self, model: nn.Module) -> Iterator[None]:
+        base = _base_model(model)
+        backup = {key: value.detach().clone() for key, value in base.state_dict().items()}
+        base.load_state_dict(self.shadow, strict=False)
+        try:
+            yield
+        finally:
+            base.load_state_dict(backup, strict=False)
+
+
 def _try_compile(model: nn.Module, train_cfg: dict[str, Any], device: torch.device) -> nn.Module:
     if not bool(train_cfg.get("compile", False)) or device.type != "cuda" or not hasattr(torch, "compile"):
         return model
@@ -204,6 +236,56 @@ def _masked_reconstruction_loss(reconstruction: torch.Tensor, target: torch.Tens
     return F.mse_loss(reconstruction[pooled_mask].float(), pooled_target[pooled_mask].float())
 
 
+def _mixup_batch(
+    x: torch.Tensor,
+    y: torch.Tensor,
+    alpha: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, float]:
+    if alpha <= 0 or x.shape[0] < 2:
+        return x, y, None, 1.0
+    lam = float(torch.distributions.Beta(alpha, alpha).sample().item())
+    lam = max(lam, 1.0 - lam)
+    perm = torch.randperm(x.shape[0], device=x.device)
+    mixed = x.mul(lam).add(x[perm], alpha=1.0 - lam)
+    return mixed, y, y[perm], lam
+
+
+def _classification_loss(
+    criterion: nn.Module,
+    logits: torch.Tensor,
+    y: torch.Tensor,
+    y_mix: torch.Tensor | None,
+    mix_lam: float,
+) -> torch.Tensor:
+    if y_mix is None:
+        return criterion(logits, y)
+    return criterion(logits, y) * mix_lam + criterion(logits, y_mix) * (1.0 - mix_lam)
+
+
+def _eval_logits(model: nn.Module, x: torch.Tensor, train_cfg: dict[str, Any]) -> torch.Tensor:
+    tta_cfg = train_cfg.get("eval_tta", {}) or {}
+    if not bool(tta_cfg.get("enabled", False)) or x.ndim != 4:
+        return _forward_outputs(model, x)["logits"]
+
+    width_shifts = [int(v) for v in tta_cfg.get("width_rolls", [0])]
+    height_shifts = [int(v) for v in tta_cfg.get("height_rolls", [0])]
+    seen: set[tuple[int, int]] = set()
+    logits: list[torch.Tensor] = []
+    for h_shift in height_shifts:
+        for w_shift in width_shifts:
+            key = (h_shift, w_shift)
+            if key in seen:
+                continue
+            seen.add(key)
+            x_aug = x
+            if h_shift:
+                x_aug = torch.roll(x_aug, shifts=h_shift, dims=-2)
+            if w_shift:
+                x_aug = torch.roll(x_aug, shifts=w_shift, dims=-1)
+            logits.append(_forward_outputs(model, x_aug)["logits"])
+    return torch.stack(logits, dim=0).mean(dim=0)
+
+
 def train_one_epoch(
     model: nn.Module,
     loader: DataLoader,
@@ -213,6 +295,7 @@ def train_one_epoch(
     scaler: Any,
     train_cfg: dict[str, Any],
     top_k: list[int],
+    ema: ModelEMA | None = None,
 ) -> dict[str, float]:
     model.train()
     use_amp = _amp_enabled(train_cfg, device)
@@ -224,6 +307,8 @@ def train_one_epoch(
     recon_weight = float(research_cfg.get("lambda_reconstruction", 0.0) or 0.0)
     mask_ratio = float(research_cfg.get("mask_ratio", 0.0) or 0.0)
     mask_span = int(research_cfg.get("mask_span", 16) or 16)
+    mixup_alpha = float(train_cfg.get("mixup_alpha", 0.0) or 0.0)
+    mixup_enabled = mixup_alpha > 0 and domain_weight == 0 and recon_weight == 0
     domain_criterion = nn.CrossEntropyLoss()
     totals = {"loss": 0.0, "cls_loss": 0.0, "domain_loss": 0.0, "recon_loss": 0.0, "samples": 0.0}
     top_totals = {f"top_{k}": 0 for k in top_k}
@@ -236,11 +321,15 @@ def train_one_epoch(
             break
         x, y, domain = _move_batch(batch, device)
         original_x = x
+        y_mix: torch.Tensor | None = None
+        mix_lam = 1.0
+        if mixup_enabled:
+            x, y, y_mix, mix_lam = _mixup_batch(x, y, mixup_alpha)
         x_in, mask = _masked_iq_input(x, mask_ratio=mask_ratio, mask_span=mask_span) if recon_weight > 0 else (x, None)
         with _autocast(device, use_amp):
             outputs = _forward_outputs(model, x_in, domain_alpha=domain_weight)
             logits = outputs["logits"]
-            cls_loss = criterion(logits, y)
+            cls_loss = _classification_loss(criterion, logits, y, y_mix, mix_lam)
             domain_loss = (
                 domain_criterion(outputs["domain_logits"], domain)
                 if domain_weight > 0 and "domain_logits" in outputs
@@ -261,6 +350,8 @@ def train_one_epoch(
                 torch.nn.utils.clip_grad_norm_(model.parameters(), float(train_cfg["grad_clip"]))
             scaler.step(optimizer)
             scaler.update()
+            if ema is not None:
+                ema.update(model)
             optimizer.zero_grad(set_to_none=True)
             pending_step = False
 
@@ -280,6 +371,8 @@ def train_one_epoch(
             torch.nn.utils.clip_grad_norm_(model.parameters(), float(train_cfg["grad_clip"]))
         scaler.step(optimizer)
         scaler.update()
+        if ema is not None:
+            ema.update(model)
         optimizer.zero_grad(set_to_none=True)
 
     elapsed = max(1e-6, time.time() - start)
@@ -321,7 +414,7 @@ def evaluate(
             break
         x, y, _ = _move_batch(batch, device)
         with _autocast(device, use_amp):
-            logits = _forward_outputs(model, x)["logits"]
+            logits = _eval_logits(model, x, train_cfg)
             loss = criterion(logits, y)
         prob = torch.softmax(logits.float(), dim=1)
         pred = prob.argmax(dim=1)
@@ -449,6 +542,9 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
         lr=float(train_cfg.get("lr", 7e-4)),
         weight_decay=float(train_cfg.get("weight_decay", 0.01)),
     )
+    ema_decay = float(train_cfg.get("ema_decay", 0.0) or 0.0)
+    ema = ModelEMA(model, ema_decay) if ema_decay > 0 else None
+    ema_eval = ema is not None and bool(train_cfg.get("ema_eval", True))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer,
         T_max=max(1, int(train_cfg.get("epochs", 1))),
@@ -464,8 +560,12 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
     no_improve = 0
     start_time = time.time()
     for epoch in range(1, int(train_cfg.get("epochs", 1)) + 1):
-        train_metrics = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler, train_cfg, top_k)
-        val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
+        train_metrics = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler, train_cfg, top_k, ema)
+        if ema_eval and ema is not None:
+            with ema.average_parameters(model):
+                val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
+        else:
+            val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
         scheduler.step()
         row = {
             "epoch": epoch,
@@ -485,7 +585,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
             no_improve = 0
             torch.save(
                 {
-                    "model_state": _state_dict(model),
+                    "model_state": ema.state_dict() if ema_eval and ema is not None else _state_dict(model),
                     "class_names": train_ds.class_names,
                     "input_mode": train_ds.input_mode,
                     "input_shape": tuple(first.shape),
@@ -553,6 +653,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--batch-size", default=None)
     parser.add_argument("--profile", default=None)
+    parser.add_argument("--seed", type=int, default=None)
     return parser
 
 
@@ -574,6 +675,8 @@ def main(argv: list[str] | None = None) -> int:
         set_nested(config, "train.batch_size", value)
     if args.profile:
         set_nested(config, "train.profile", args.profile)
+    if args.seed is not None:
+        set_nested(config, "experiment.seed", args.seed)
     summary = run_training(config)
     print(f"Finished. Summary: {summary}")
     return 0

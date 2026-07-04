@@ -1,4 +1,4 @@
-# T4RF-DG-MAE Research Codebase
+# Domain-Generalized Masked I/Q RF Research Codebase
 
 This project is a Kaggle-ready research scaffold for deep learning on real-world communication/RF signal datasets. It is designed for:
 
@@ -12,7 +12,7 @@ The code does not generate synthetic datasets. It indexes downloaded real-world 
 
 Recommended paper angle:
 
-**T4RF-DG-MAE: Hardware-aware domain-generalized masked I/Q representation learning for real-world RF communication signal recognition.**
+**Domain-Generalized Masked I/Q Representation Learning for Real-World RF Communication Signal Recognition.**
 
 The core publishable contribution is `RFDomainMAE`: a compact 1D CNN plus Transformer encoder for I/Q data with three heads:
 
@@ -43,7 +43,7 @@ pip install -r requirements.txt
 Run this while Kaggle accelerator is set to CPU:
 
 ```bash
-cd /kaggle/working/rf_t4_research
+cd /kaggle/working/ICISET_4Jul26
 python scripts/download_kaggle.py \
   --datasets-config configs/datasets.yaml \
   --profile real_rf_stack \
@@ -59,30 +59,32 @@ python scripts/prepare_data.py \
 
 `--dataset-pct` is applied per source/label after download. Kaggle archives usually must be downloaded as whole archives; this code avoids loading the whole dataset into RAM and trains from indexed files.
 
-## T4 Training And Testing
+## GPU Training And Testing
 
 Switch the Kaggle notebook accelerator to GPU T4 or T4x2, then run one source-specific experiment:
 
 ```bash
-cd /kaggle/working/rf_t4_research
+cd /kaggle/working/ICISET_4Jul26
 python scripts/train.py \
   --config configs/kaggle_t4.yaml \
   --index /kaggle/working/rf_data/prepared/index.csv \
   --source-id real_world_wireless_tech \
-  --output-dir /kaggle/working/rf_t4_results/real_world_wireless_tech
+  --output-dir /kaggle/working/dg_miqr_results/real_world_wireless_tech
 ```
 
-## Advanced IEEE-Style T4RF-DG-MAE Experiment
+## Optional I/Q Benchmark Experiment
 
-Use this for the stronger research project. It requires I/Q-compatible prepared data, so keep `input_mode: iq` and either train one source or a set of IQ sources with compatible labels/domains.
+Use this only when the prepared index contains I/Q-compatible samples. In the current real-only Kaggle stack, the sources may index as tabular CSV and waterfall images, so the no-error real-only path is the supervised source-specific workflow above. The I/Q ablation path is mainly for an explicitly included I/Q benchmark such as the disabled mixed RadioML source.
 
 ```bash
-cd /kaggle/working/rf_t4_research
+cd /kaggle/working/ICISET_4Jul26
+python scripts/download_kaggle.py --include-mixed --include-disabled --raw-dir /kaggle/working/rf_data/raw
+python scripts/prepare_data.py --include-mixed --include-disabled --raw-dir /kaggle/working/rf_data/raw --prepared-dir /kaggle/working/rf_data/prepared_iq_benchmark --dataset-pct 0.10
 python scripts/train.py \
   --config configs/kaggle_t4_dg_mae.yaml \
-  --index /kaggle/working/rf_data/prepared/index.csv \
-  --source-id real_world_wireless_tech \
-  --output-dir /kaggle/working/t4rf_dg_mae_results/real_world_wireless_tech
+  --index /kaggle/working/rf_data/prepared_iq_benchmark/index.csv \
+  --source-id radioml2018_mixed_ota \
+  --output-dir /kaggle/working/dg_miqr_domain_masked_iq_results/radioml2018_mixed_ota
 ```
 
 Run the ablation table:
@@ -90,9 +92,9 @@ Run the ablation table:
 ```bash
 python scripts/run_ablation.py \
   --config configs/kaggle_t4_dg_mae.yaml \
-  --index /kaggle/working/rf_data/prepared/index.csv \
-  --source-id real_world_wireless_tech \
-  --output-root /kaggle/working/t4rf_dg_mae_ablation/real_world_wireless_tech
+  --index /kaggle/working/rf_data/prepared_iq_benchmark/index.csv \
+  --source-id radioml2018_mixed_ota \
+  --output-root /kaggle/working/dg_miqr_ablation/radioml2018_mixed_ota
 ```
 
 This produces:
@@ -106,8 +108,8 @@ This produces:
 Run additional experiments by changing `--source-id`:
 
 ```bash
-python scripts/train.py --config configs/kaggle_t4.yaml --index /kaggle/working/rf_data/prepared/index.csv --source-id rf_signal_sdr --output-dir /kaggle/working/rf_t4_results/rf_signal_sdr
-python scripts/train.py --config configs/kaggle_t4.yaml --index /kaggle/working/rf_data/prepared/index.csv --source-id rf_waterfall_images --output-dir /kaggle/working/rf_t4_results/rf_waterfall_images
+python scripts/train.py --config configs/kaggle_t4.yaml --index /kaggle/working/rf_data/prepared/index.csv --source-id rf_signal_sdr --output-dir /kaggle/working/dg_miqr_results/rf_signal_sdr
+python scripts/train.py --config configs/kaggle_t4.yaml --index /kaggle/working/rf_data/prepared/index.csv --source-id rf_waterfall_images --output-dir /kaggle/working/dg_miqr_results/rf_waterfall_images
 ```
 
 To include RadioML2018 as a benchmark comparison:
@@ -115,7 +117,7 @@ To include RadioML2018 as a benchmark comparison:
 ```bash
 python scripts/download_kaggle.py --include-mixed --include-disabled --raw-dir /kaggle/working/rf_data/raw
 python scripts/prepare_data.py --include-mixed --include-disabled --raw-dir /kaggle/working/rf_data/raw --prepared-dir /kaggle/working/rf_data/prepared --dataset-pct 0.10
-python scripts/train.py --config configs/kaggle_t4.yaml --index /kaggle/working/rf_data/prepared/index.csv --source-id radioml2018_mixed_ota --output-dir /kaggle/working/rf_t4_results/radioml2018
+python scripts/train.py --config configs/kaggle_t4.yaml --index /kaggle/working/rf_data/prepared/index.csv --source-id radioml2018_mixed_ota --output-dir /kaggle/working/dg_miqr_results/radioml2018
 ```
 
 ## Local Laptop Smoke Use
@@ -143,27 +145,29 @@ Each training run writes:
 
 - `best_model.pt`: best validation checkpoint.
 - `summary.json`: final high-level metrics and runtime.
-- `metrics.json`: classification metrics, per-source, and per-SNR metrics when SNR exists.
+- `metrics.json`: accuracy, balanced accuracy, macro F1, weighted F1, kappa, MCC, calibration error, per-source, and per-SNR metrics when SNR exists.
 - `classification_report.csv`: precision, recall, F1, support.
 - `confusion_matrix.csv`: full confusion matrix.
 - `history.csv`: epoch-by-epoch train/validation loss, top-k accuracy, throughput.
-- `history.csv` also includes `cls_loss`, `domain_loss`, and `recon_loss` for T4RF-DG-MAE runs.
+- `history.csv` also includes `cls_loss`, `domain_loss`, and `recon_loss` for domain-generalized masked I/Q runs.
 - `predictions.csv`: sample-level predictions when enabled.
 - `hardware.json`: CPU/GPU profile captured at run time.
 - `resolved_config.json`: exact config used for reproducibility.
+- `scripts/run_multiseed.py`: repeated-seed runner for mean/std reporting.
+- `scripts/summarize_results.py`: paper-ready CSV/JSON result table exporter.
 
-## T4-Specific Choices
+## Kaggle GPU Choices
 
 - Automatic mixed precision (`fp16`) to use T4 Tensor Cores.
-- Batch-size probing from 256 up to 1536 on CUDA, with OOM fallback.
+- Batch-size probing on CUDA, with OOM fallback and caps for small imbalanced datasets.
 - `pin_memory`, persistent workers, and prefetching for Kaggle GPU sessions.
-- Optional `torch.compile` on CUDA.
+- EMA checkpointing and deterministic image test-time averaging for more stable final metrics.
 - DataParallel when Kaggle exposes two T4 GPUs.
 - Per-sample normalization for I/Q stability across sources.
 
 ## Why This Is Stronger Than A Plain Classifier
 
-Recent RFML work has moved toward self-supervised masked RF modeling, raw I/Q transformer encoders, and cross-domain generalization. This codebase now turns that direction into a reproducible Kaggle experiment: the same T4-optimized trainer can compare a supervised baseline against masked reconstruction, adversarial domain learning, and the combined method.
+Recent RFML work has moved toward self-supervised masked RF modeling, raw I/Q transformer encoders, and cross-domain generalization. This codebase turns that direction into a reproducible Kaggle experiment: the same trainer can compare a supervised baseline against masked reconstruction, adversarial domain learning, and the combined method.
 
 ## Notes For IEEE-Style Experiments
 
@@ -173,12 +177,12 @@ Run each source separately first, then only run multi-source training where labe
 - Per-SNR accuracy when a dataset provides SNR.
 - Throughput in samples/second and GPU profile.
 - Ablation: `RFConformerLite` width/depth, dataset percentage, and mixed benchmark inclusion.
-- Ablation: supervised baseline vs masked I/Q reconstruction vs domain-adversarial learning vs combined T4RF-DG-MAE.
+- Ablation: supervised baseline vs masked I/Q reconstruction vs domain-adversarial learning vs the combined method.
 - Domain setup: `domain_strategy: source`, `file`, or `source_file`.
 
 Do not claim a dataset is fully real-world if it is configured as `real_world: mixed`.
 
 ## Research Project Name
 
-**T4RF-DG-MAE: T4-Optimized Domain-Generalized Masked Autoencoding for Real-World RF Communication Signal Recognition**
+**Domain-Generalized Masked I/Q Representation Learning for Real-World RF Communication Signal Recognition**
 "# ICISET_4Jul26" 

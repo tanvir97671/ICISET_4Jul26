@@ -22,14 +22,15 @@ ABLATIONS: dict[str, dict[str, float]] = {
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run IEEE-style ablations for T4RF-DG-MAE.")
+    parser = argparse.ArgumentParser(description="Run IEEE-style ablations for domain-generalized masked RF learning.")
     parser.add_argument("--config", default="configs/kaggle_t4_dg_mae.yaml")
     parser.add_argument("--index", default=None)
     parser.add_argument("--source-id", default=None)
     parser.add_argument("--task", default=None)
-    parser.add_argument("--output-root", default="/kaggle/working/t4rf_dg_mae_ablation")
+    parser.add_argument("--output-root", default="/kaggle/working/dg_miqr_ablation")
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--batch-size", default=None)
+    parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--variants", nargs="*", default=list(ABLATIONS))
     return parser
 
@@ -54,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.batch_size is not None:
             value: Any = args.batch_size if str(args.batch_size).lower() == "auto" else int(args.batch_size)
             set_nested(cfg, "train.batch_size", value)
+        if args.seed is not None:
+            set_nested(cfg, "experiment.seed", args.seed)
         for key, value in ABLATIONS[variant].items():
             set_nested(cfg, f"train.research.{key}", value)
         set_nested(cfg, "train.research.mode", variant)

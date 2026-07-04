@@ -1,5 +1,5 @@
 experiment:
-  name: t4rf_dg_mae_local_smoke
+  name: dg_miqr_local_smoke
   seed: 42
   output_dir: ./results/local_dg_mae_smoke
 
@@ -12,7 +12,7 @@ data:
   domain_strategy: source_file
 
 model:
-  name: rf_t4_dg_mae
+  name: rf_domain_mae
   width: 64
   depth: 1
   heads: 2

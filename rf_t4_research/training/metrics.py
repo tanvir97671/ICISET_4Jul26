@@ -8,7 +8,13 @@ from typing import Any
 
 import numpy as np
 import torch
-from sklearn.metrics import classification_report, confusion_matrix
+from sklearn.metrics import (
+    balanced_accuracy_score,
+    classification_report,
+    cohen_kappa_score,
+    confusion_matrix,
+    matthews_corrcoef,
+)
 
 from rf_t4_research.utils.io import ensure_dir, write_json
 
@@ -23,6 +29,29 @@ def topk_correct(logits: torch.Tensor, target: torch.Tensor, top_k: list[int]) -
         kk = min(k, logits.shape[1])
         out[f"top_{k}"] = int(correct[:kk].reshape(-1).float().sum().item())
     return out
+
+
+def _expected_calibration_error(y_true: list[int], probs: list[list[float]] | None, n_bins: int = 15) -> float | None:
+    if not probs or not y_true:
+        return None
+    prob_arr = np.asarray(probs, dtype=np.float64)
+    if prob_arr.ndim != 2 or prob_arr.shape[0] != len(y_true):
+        return None
+    confidence = prob_arr.max(axis=1)
+    prediction = prob_arr.argmax(axis=1)
+    truth = np.asarray(y_true)
+    correct = (prediction == truth).astype(np.float64)
+    ece = 0.0
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        if hi == 1.0:
+            mask = (confidence >= lo) & (confidence <= hi)
+        else:
+            mask = (confidence >= lo) & (confidence < hi)
+        if not np.any(mask):
+            continue
+        ece += float(mask.mean()) * abs(float(correct[mask].mean()) - float(confidence[mask].mean()))
+    return float(ece)
 
 
 def summarize_predictions(
@@ -51,6 +80,12 @@ def summarize_predictions(
     )
     cm = confusion_matrix(y_true, y_pred, labels=labels)
     overall_acc = float(np.mean(np.asarray(y_true) == np.asarray(y_pred))) if y_true else 0.0
+    macro_f1 = float(report.get("macro avg", {}).get("f1-score", 0.0))
+    weighted_f1 = float(report.get("weighted avg", {}).get("f1-score", 0.0))
+    balanced_acc = float(balanced_accuracy_score(y_true, y_pred)) if y_true else 0.0
+    kappa = float(cohen_kappa_score(y_true, y_pred, labels=labels)) if y_true else 0.0
+    mcc = float(matthews_corrcoef(y_true, y_pred)) if y_true else 0.0
+    ece = _expected_calibration_error(y_true, probs)
 
     per_source: dict[str, dict[str, float]] = {}
     grouped_source: dict[str, list[int]] = defaultdict(list)
@@ -72,6 +107,12 @@ def summarize_predictions(
 
     metrics = {
         "accuracy": overall_acc,
+        "balanced_accuracy": balanced_acc,
+        "macro_f1": macro_f1,
+        "weighted_f1": weighted_f1,
+        "cohen_kappa": kappa,
+        "matthews_corrcoef": mcc,
+        "expected_calibration_error": ece,
         "samples": len(y_true),
         "classification_report": report,
         "per_source": per_source,
