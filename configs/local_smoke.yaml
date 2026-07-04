@@ -10,6 +10,7 @@ data:
   input_mode: auto
   normalize: per_sample
   cache_hdf5_handles: false
+  augment_train: false
 
 model:
   name: rf_conformer_lite
@@ -26,6 +27,11 @@ train:
   batch_size: 4
   initial_batch_size: 4
   max_batch_size: 8
+  auto_batch_small_data_cap: true
+  auto_batch_hard_cap: 4
+  auto_batch_max_fraction: 0.25
+  class_weighting: balanced
+  sampler: weighted
   gradient_accumulation: 1
   lr: 0.001
   min_lr: 0.00001

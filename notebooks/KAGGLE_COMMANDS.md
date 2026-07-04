@@ -1,18 +1,18 @@
 # Kaggle Notebook Command Cells
 
-Use these as copyable notebook cells. The first phase can run on CPU-only. The second phase is for T4/T4x2.
+Use these as copyable notebook cells. The first phase can run on CPU-only. The second phase is for GPU.
 
 ## 1. Install
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !pip install -q -r requirements.txt
 ```
 
 ## 2. CPU-Only Download
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !python scripts/download_kaggle.py \
   --datasets-config configs/datasets.yaml \
   --profile real_rf_stack \
@@ -22,7 +22,7 @@ Use these as copyable notebook cells. The first phase can run on CPU-only. The s
 ## 3. CPU-Only Prepare A Percentage
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !python scripts/prepare_data.py \
   --datasets-config configs/datasets.yaml \
   --profile real_rf_stack \
@@ -41,21 +41,21 @@ metadata = json.loads(Path("/kaggle/working/rf_data/prepared/metadata.json").rea
 metadata
 ```
 
-## 5. Switch Accelerator To T4/T4x2, Then Train
+## 5. Switch Accelerator To GPU, Then Train Waterfall Images
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !python scripts/train.py \
   --config configs/kaggle_t4.yaml \
   --index /kaggle/working/rf_data/prepared/index.csv \
-  --source-id real_world_wireless_tech \
-  --output-dir /kaggle/working/rf_t4_results/real_world_wireless_tech
+  --source-id rf_waterfall_images \
+  --output-dir /kaggle/working/results_rf_waterfall_v2
 ```
 
 ## 6. Train Other Sources
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !python scripts/train.py \
   --config configs/kaggle_t4.yaml \
   --index /kaggle/working/rf_data/prepared/index.csv \
@@ -75,7 +75,7 @@ metadata
 import json
 from pathlib import Path
 
-result_root = Path("/kaggle/working/rf_t4_results/real_world_wireless_tech")
+result_root = Path("/kaggle/working/results_rf_waterfall_v2")
 summary = json.loads((result_root / "summary.json").read_text())
 metrics = json.loads((result_root / "metrics.json").read_text())
 summary, metrics["accuracy"]
@@ -84,7 +84,7 @@ summary, metrics["accuracy"]
 ## 8. Advanced T4RF-DG-MAE Run
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !python scripts/train.py \
   --config configs/kaggle_t4_dg_mae.yaml \
   --index /kaggle/working/rf_data/prepared/index.csv \
@@ -95,7 +95,7 @@ summary, metrics["accuracy"]
 ## 9. Advanced Ablation Table
 
 ```python
-%cd /kaggle/working/rf_t4_research
+%cd /kaggle/working/ICISET_4Jul26
 !python scripts/run_ablation.py \
   --config configs/kaggle_t4_dg_mae.yaml \
   --index /kaggle/working/rf_data/prepared/index.csv \

@@ -10,7 +10,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 from tqdm.auto import tqdm
 
 from rf_t4_research.config import load_yaml, set_nested
@@ -22,11 +22,19 @@ from rf_t4_research.utils.io import ensure_dir, write_json
 from rf_t4_research.utils.seed import seed_everything
 
 
-def _make_loader(ds: RFDataset, cfg: dict[str, Any], *, shuffle: bool, batch_size: int) -> DataLoader:
+def _make_loader(
+    ds: RFDataset,
+    cfg: dict[str, Any],
+    *,
+    shuffle: bool,
+    batch_size: int,
+    sampler: WeightedRandomSampler | None = None,
+) -> DataLoader:
     workers = int(cfg.get("num_workers", 0) or 0)
     kwargs: dict[str, Any] = {
         "batch_size": int(batch_size),
-        "shuffle": shuffle,
+        "shuffle": shuffle if sampler is None else False,
+        "sampler": sampler,
         "num_workers": workers,
         "collate_fn": collate_rf,
         "pin_memory": bool(cfg.get("pin_memory", False)),
@@ -38,6 +46,33 @@ def _make_loader(ds: RFDataset, cfg: dict[str, Any], *, shuffle: bool, batch_siz
         if prefetch is not None:
             kwargs["prefetch_factor"] = int(prefetch)
     return DataLoader(ds, **kwargs)
+
+
+def _balanced_sampler(ds: RFDataset, train_cfg: dict[str, Any]) -> WeightedRandomSampler | None:
+    if str(train_cfg.get("sampler", "none")).lower() != "weighted":
+        return None
+    return WeightedRandomSampler(ds.sample_weights(), num_samples=len(ds), replacement=True)
+
+
+def _class_weights(ds: RFDataset, train_cfg: dict[str, Any], device: torch.device) -> torch.Tensor | None:
+    if str(train_cfg.get("class_weighting", "none")).lower() != "balanced":
+        return None
+    counts = ds.class_counts.float().clamp_min(1)
+    weights = counts.sum() / (counts.numel() * counts)
+    weights = weights / weights.mean().clamp_min(1e-6)
+    return weights.to(device)
+
+
+def _cap_auto_batch_size(batch_size: int, dataset: RFDataset, train_cfg: dict[str, Any]) -> int:
+    if not bool(train_cfg.get("auto_batch_small_data_cap", True)):
+        return batch_size
+    if dataset.input_mode == "iq":
+        return min(batch_size, len(dataset))
+    default_cap = 64 if dataset.input_mode == "image" else 256
+    hard_cap = int(train_cfg.get("auto_batch_hard_cap", default_cap) or default_cap)
+    fraction = float(train_cfg.get("auto_batch_max_fraction", 0.125) or 0.125)
+    fraction_cap = max(1, int(len(dataset) * fraction))
+    return max(1, min(batch_size, len(dataset), hard_cap, fraction_cap))
 
 
 def _move_batch(batch: dict[str, Any], device: torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -135,7 +170,7 @@ def _probe_batch_size(
             del optimizer, x, y, batch
             model.zero_grad(set_to_none=True)
             torch.cuda.empty_cache()
-    return chosen
+    return _cap_auto_batch_size(chosen, dataset, train_cfg)
 
 
 def _masked_iq_input(
@@ -339,6 +374,8 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
         normalize=normalize,
         max_iq_len=max_iq_len,
         domain_strategy=domain_strategy,
+        augment=bool(config["data"].get("augment_train", False)),
+        image_augment=config["data"].get("image_augment", {}),
     )
 
     split_fallbacks: dict[str, str] = {}
@@ -391,14 +428,19 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
         model = nn.DataParallel(model)
     model = _try_compile(model, train_cfg, device)
 
-    criterion = nn.CrossEntropyLoss(label_smoothing=float(train_cfg.get("label_smoothing", 0.0) or 0.0))
+    criterion = nn.CrossEntropyLoss(
+        weight=_class_weights(train_ds, train_cfg, device),
+        label_smoothing=float(train_cfg.get("label_smoothing", 0.0) or 0.0),
+    )
+    eval_criterion = nn.CrossEntropyLoss(label_smoothing=float(train_cfg.get("label_smoothing", 0.0) or 0.0))
     batch_cfg = train_cfg.get("batch_size", "auto")
     batch_size = (
         _probe_batch_size(model, train_ds, train_cfg, device, criterion)
         if str(batch_cfg).lower() == "auto"
         else int(batch_cfg)
     )
-    train_loader = _make_loader(train_ds, train_cfg, shuffle=True, batch_size=batch_size)
+    sampler = _balanced_sampler(train_ds, train_cfg)
+    train_loader = _make_loader(train_ds, train_cfg, shuffle=sampler is None, batch_size=batch_size, sampler=sampler)
     val_loader = _make_loader(val_ds, train_cfg, shuffle=False, batch_size=batch_size)
     test_loader = _make_loader(test_ds, train_cfg, shuffle=False, batch_size=batch_size)
 
@@ -423,7 +465,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
     start_time = time.time()
     for epoch in range(1, int(train_cfg.get("epochs", 1)) + 1):
         train_metrics = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler, train_cfg, top_k)
-        val_metrics, _ = evaluate(model, val_loader, criterion, device, train_cfg, top_k)
+        val_metrics, _ = evaluate(model, val_loader, eval_criterion, device, train_cfg, top_k)
         scheduler.step()
         row = {
             "epoch": epoch,
@@ -469,7 +511,7 @@ def run_training(config: dict[str, Any]) -> dict[str, Any]:
 
     checkpoint = torch.load(output_dir / "best_model.pt", map_location=device)
     _base_model(model).load_state_dict(checkpoint["model_state"])
-    test_metrics, preds = evaluate(model, test_loader, criterion, device, train_cfg, top_k)
+    test_metrics, preds = evaluate(model, test_loader, eval_criterion, device, train_cfg, top_k)
     result_metrics = summarize_predictions(
         preds["y_true"],
         preds["y_pred"],

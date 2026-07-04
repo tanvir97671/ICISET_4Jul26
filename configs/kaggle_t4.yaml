@@ -10,6 +10,15 @@ data:
   input_mode: auto
   normalize: per_sample
   cache_hdf5_handles: true
+  augment_train: true
+  image_augment:
+    roll_prob: 0.70
+    max_roll: 18
+    gain_jitter: 0.20
+    noise_std: 0.025
+    erase_prob: 0.30
+    erase_height_frac: 0.08
+    erase_width_frac: 0.10
 
 model:
   name: rf_conformer_lite
@@ -26,6 +35,11 @@ train:
   batch_size: auto
   initial_batch_size: 256
   max_batch_size: 1536
+  auto_batch_small_data_cap: true
+  auto_batch_hard_cap: 64
+  auto_batch_max_fraction: 0.125
+  class_weighting: balanced
+  sampler: weighted
   gradient_accumulation: 1
   lr: 0.0007
   min_lr: 0.000001

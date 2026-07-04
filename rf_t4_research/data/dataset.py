@@ -40,6 +40,8 @@ class RFDataset(Dataset):
         label_vocab: Mapping[int, str] | None = None,
         domain_vocab: Mapping[int, str] | None = None,
         domain_strategy: str = "source_file",
+        augment: bool = False,
+        image_augment: Mapping[str, float] | None = None,
     ):
         rows = [row for row in _read_index(index_path) if row.get("split") == split]
         if task:
@@ -70,6 +72,8 @@ class RFDataset(Dataset):
         self.image_size = int(image_size)
         self.max_iq_len = max_iq_len
         self.domain_strategy = domain_strategy
+        self.augment = bool(augment)
+        self.image_augment = dict(image_augment or {})
         self._h5_cache: dict[str, Any] = {}
         self._npz_cache: dict[str, Any] = {}
         self._csv_cache: dict[str, list[dict[str, str]]] = {}
@@ -111,6 +115,17 @@ class RFDataset(Dataset):
     @property
     def num_domains(self) -> int:
         return len(self.domain_vocab)
+
+    @property
+    def class_counts(self) -> torch.Tensor:
+        counts = torch.zeros(self.num_classes, dtype=torch.long)
+        for row in self.rows:
+            counts[self._local_label(row)] += 1
+        return counts
+
+    def sample_weights(self) -> torch.Tensor:
+        counts = self.class_counts.clamp_min(1).float()
+        return torch.tensor([1.0 / counts[self._local_label(row)].item() for row in self.rows], dtype=torch.double)
 
     def close(self) -> None:
         for h5 in self._h5_cache.values():
@@ -204,9 +219,36 @@ class RFDataset(Dataset):
             img = img.convert("L").resize((self.image_size, self.image_size))
             arr = np.asarray(img, dtype=np.float32) / 255.0
         tensor = torch.from_numpy(arr[None, :, :])
+        if self.augment:
+            tensor = self._augment_image_tensor(tensor)
         if self.normalize == "per_sample":
             tensor = (tensor - tensor.mean()).div(tensor.std().clamp_min(1e-6))
         return tensor
+
+    def _augment_image_tensor(self, tensor: torch.Tensor) -> torch.Tensor:
+        cfg = self.image_augment
+        if float(cfg.get("roll_prob", 0.5)) > torch.rand(1).item():
+            max_shift = int(cfg.get("max_roll", 16))
+            if max_shift > 0:
+                shift_x = int(torch.randint(-max_shift, max_shift + 1, (1,)).item())
+                shift_y = int(torch.randint(-max_shift // 2, max_shift // 2 + 1, (1,)).item())
+                tensor = torch.roll(tensor, shifts=(shift_y, shift_x), dims=(-2, -1))
+        gain_jitter = float(cfg.get("gain_jitter", 0.15))
+        if gain_jitter > 0:
+            gain = 1.0 + (2.0 * torch.rand(1).item() - 1.0) * gain_jitter
+            tensor = tensor * gain
+        noise_std = float(cfg.get("noise_std", 0.02))
+        if noise_std > 0:
+            tensor = tensor + torch.randn_like(tensor) * noise_std
+        erase_prob = float(cfg.get("erase_prob", 0.25))
+        if erase_prob > torch.rand(1).item():
+            h, w = tensor.shape[-2:]
+            erase_h = max(1, int(h * float(cfg.get("erase_height_frac", 0.08))))
+            erase_w = max(1, int(w * float(cfg.get("erase_width_frac", 0.08))))
+            y0 = int(torch.randint(0, max(1, h - erase_h + 1), (1,)).item())
+            x0 = int(torch.randint(0, max(1, w - erase_w + 1), (1,)).item())
+            tensor[:, y0 : y0 + erase_h, x0 : x0 + erase_w] = tensor.mean()
+        return tensor.clamp(0.0, 1.0)
 
     def _load_tabular(self, row: dict[str, str]) -> torch.Tensor:
         offset = int(row["offset"])
