@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rf-t4-research"
+version = "0.1.0"
+description = "Kaggle T4 optimized real-world RF signal deep learning research codebase"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["rf_t4_research*"]

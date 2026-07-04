@@ -1,0 +1,45 @@
+profiles:
+  real_rf_stack:
+    description: Real-world or over-the-air RF datasets available through Kaggle. Percentages are applied during preparation.
+    sources:
+      - id: real_world_wireless_tech
+        slug: siddss/real-world-wireless-communication-dataset
+        task: technology_classification
+        format: auto
+        enabled: true
+        real_world: true
+        default_percent: 1.0
+        notes: Wi-Fi 802.11ax, LTE, and 5G-NR RF signals.
+      - id: rf_signal_sdr
+        slug: suraj520/rf-signal-data
+        task: rf_signal_classification
+        format: auto
+        enabled: true
+        real_world: true
+        default_percent: 1.0
+        notes: RF signal data acquired with SDR hardware.
+      - id: rf_waterfall_images
+        slug: halcy0nic/radio-frequecy-rf-signal-image-classification
+        task: rf_waterfall_image_classification
+        format: image_folder
+        enabled: true
+        real_world: true
+        default_percent: 1.0
+        notes: Waterfall/spectrum-analyzer RF image captures.
+      - id: radioml2018_mixed_ota
+        slug: pinxau1000/radioml2018
+        task: modulation_classification
+        format: radioml_hdf5
+        enabled: false
+        real_world: mixed
+        default_percent: 0.1
+        notes: Benchmark has over-the-air recordings plus simulated channel effects; keep disabled for strict real-only runs.
+
+splits:
+  train: 0.80
+  val: 0.10
+  test: 0.10
+
+sampling:
+  seed: 42
+  min_samples_per_label: 1

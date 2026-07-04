@@ -1,0 +1,56 @@
+experiment:
+  name: t4rf_dg_mae_local_smoke
+  seed: 42
+  output_dir: ./results/local_dg_mae_smoke
+
+data:
+  prepared_index: ./data/prepared/index.csv
+  task: null
+  source_id: null
+  input_mode: iq
+  normalize: per_sample
+  domain_strategy: source_file
+
+model:
+  name: rf_t4_dg_mae
+  width: 64
+  depth: 1
+  heads: 2
+  dropout: 0.05
+  conv_stride: 4
+  max_len: 1024
+
+train:
+  profile: local_cpu
+  epochs: 1
+  batch_size: 4
+  initial_batch_size: 4
+  max_batch_size: 8
+  gradient_accumulation: 1
+  lr: 0.001
+  min_lr: 0.00001
+  weight_decay: 0.0
+  label_smoothing: 0.0
+  grad_clip: 1.0
+  mixed_precision: "off"
+  compile: false
+  multi_gpu: false
+  early_stopping_patience: 1
+  num_workers: 0
+  pin_memory: false
+  persistent_workers: false
+  prefetch_factor: null
+  limit_train_batches: 2
+  limit_eval_batches: 2
+  research:
+    mode: domain_masked_iq
+    lambda_domain: 0.05
+    lambda_reconstruction: 0.05
+    mask_ratio: 0.10
+    mask_span: 8
+
+metrics:
+  top_k: [1, 3]
+  export_predictions: false
+  export_confusion_matrix: true
+  export_per_snr: true

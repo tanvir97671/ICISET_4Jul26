@@ -1,0 +1,56 @@
+experiment:
+  name: t4rf_dg_mae
+  seed: 42
+  output_dir: /kaggle/working/t4rf_dg_mae_results
+
+data:
+  prepared_index: /kaggle/working/rf_data/prepared/index.csv
+  task: null
+  source_id: null
+  input_mode: iq
+  normalize: per_sample
+  domain_strategy: source_file
+
+model:
+  name: rf_t4_dg_mae
+  width: 256
+  depth: 6
+  heads: 8
+  dropout: 0.10
+  conv_stride: 4
+  max_len: 2048
+
+train:
+  profile: kaggle_t4
+  epochs: 60
+  batch_size: auto
+  initial_batch_size: 192
+  max_batch_size: 1024
+  gradient_accumulation: 1
+  lr: 0.0005
+  min_lr: 0.000001
+  weight_decay: 0.02
+  label_smoothing: 0.05
+  grad_clip: 1.0
+  mixed_precision: fp16
+  compile: true
+  multi_gpu: auto
+  early_stopping_patience: 10
+  num_workers: 2
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+  limit_train_batches: null
+  limit_eval_batches: null
+  research:
+    mode: domain_masked_iq
+    lambda_domain: 0.10
+    lambda_reconstruction: 0.20
+    mask_ratio: 0.18
+    mask_span: 24
+
+metrics:
+  top_k: [1, 3, 5]
+  export_predictions: true
+  export_confusion_matrix: true
+  export_per_snr: true

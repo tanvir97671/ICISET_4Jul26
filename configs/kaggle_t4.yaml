@@ -1,0 +1,50 @@
+experiment:
+  name: rf_t4_conformer
+  seed: 42
+  output_dir: /kaggle/working/rf_t4_results
+
+data:
+  prepared_index: /kaggle/working/rf_data/prepared/index.csv
+  task: null
+  source_id: null
+  input_mode: auto
+  normalize: per_sample
+  cache_hdf5_handles: true
+
+model:
+  name: rf_conformer_lite
+  width: 192
+  depth: 4
+  heads: 6
+  dropout: 0.10
+  conv_stride: 4
+  max_len: 2048
+
+train:
+  profile: kaggle_t4
+  epochs: 40
+  batch_size: auto
+  initial_batch_size: 256
+  max_batch_size: 1536
+  gradient_accumulation: 1
+  lr: 0.0007
+  min_lr: 0.000001
+  weight_decay: 0.01
+  label_smoothing: 0.05
+  grad_clip: 1.0
+  mixed_precision: fp16
+  compile: true
+  multi_gpu: auto
+  early_stopping_patience: 8
+  num_workers: 2
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+  limit_train_batches: null
+  limit_eval_batches: null
+
+metrics:
+  top_k: [1, 3, 5]
+  export_predictions: true
+  export_confusion_matrix: true
+  export_per_snr: true
